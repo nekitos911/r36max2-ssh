@@ -1,0 +1,41 @@
+name: Build Dropbear
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - name: Compile static ARM64 server
+        run: |
+          curl -fsSLo source.tar.bz2 https://matt.ucc.asn.au/dropbear/releases/dropbear-2026.95.tar.bz2
+          echo '931b8ed5e8f5493951af656bf0e52164e7cc49a073f8942fabb580472680ad36  source.tar.bz2' | sha256sum -c -
+          tar xjf source.tar.bz2
+          cd dropbear-2026.95
+          ./configure --enable-static --disable-zlib --disable-shadow --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx
+          make -s -j4 PROGRAMS="dropbear dropbearkey" MULTI=1
+          strip dropbearmulti
+          file dropbearmulti | grep 'ARM aarch64'
+          if readelf -l dropbearmulti | grep INTERP; then exit 1; fi
+          cp dropbearmulti LICENSE ..
+      - name: Test two keys on loopback
+        run: |
+          dir=$(mktemp -d "$HOME/test.XXXXXX")
+          ssh-keygen -q -t ed25519 -N '' -f "$dir/client"
+          ssh-keygen -q -t ed25519 -N '' -f "$dir/other"
+          cp "$dir/client.pub" "$dir/authorized_keys"
+          ./dropbearmulti dropbearkey -t ed25519 -f "$dir/host"
+          ./dropbearmulti dropbear -F -E -s -j -k -D "$dir" -P "$dir/pid" -r "$dir/host" -p 127.0.0.1:2222 &
+          pid=$!
+          trap 'kill "$pid"' EXIT
+          sleep 1
+          opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$dir/hosts" -p 2222)
+          ssh "${opts[@]}" -i "$dir/client" 127.0.0.1 true
+          if ssh "${opts[@]}" -i "$dir/other" 127.0.0.1 true; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dropbear-arm64
+          path: |
+            dropbearmulti
+            LICENSE
